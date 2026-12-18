@@ -1,6 +1,7 @@
 <!--
   현장 위험성 평가표 작성
   제작 : 진주품질개선팀
+  2026-12-18 : SKONS 연동 모드 추가 (?embed=1 일 때만 동작, 단독 사용은 그대로)
 -->
 <!DOCTYPE html>
 <html lang="ko">
@@ -2224,6 +2225,156 @@ function toggleChildrenVisible(parentCheckbox, groupClass) {
 
     generateImage();
   }
+</script>
+
+<!-- ===== SKONS 연동 모드 (2026-12-18 추가) =====
+  주소에 ?embed=1 이 붙어 SKONS TBM 화면 안(iframe)에서 열릴 때만 동작한다.
+  평소처럼 바로 열면 이 블록은 아무것도 하지 않는다. (기존 단독 사용 형태 유지)
+-->
+<style>
+body.embed-mode #install-bar,
+body.embed-mode #ios-guide,
+body.embed-mode #optional-toggle-row,
+body.embed-mode .iphone-notice,
+body.embed-mode .save-btn{ display:none !important; }
+/* 간단 모드: 국소명·투입인원·작업장 환경만 보인다 */
+body.embed-mode:not(.embed-show-all) .form > *:not(.embed-keep){ display:none !important; }
+body.embed-mode{ padding-bottom:96px; }
+#embed-bar{
+  position:fixed; left:0; right:0; bottom:0; z-index:998;
+  display:flex; gap:8px; padding:10px 12px calc(10px + env(safe-area-inset-bottom));
+  background:#fff; border-top:1px solid #ddd; box-shadow:0 -4px 14px rgba(0,0,0,.08);
+}
+#embed-bar button{ flex:1; min-height:48px; border:none; border-radius:8px; font-size:15px; font-weight:700; }
+#embed-more{ background:#e9ecef; color:#333; }
+#embed-attach{ background:#1f6f8b; color:#fff; flex:2 !important; }
+#embed-attach:disabled{ opacity:.5; }
+</style>
+<script>
+(function () {
+  // ===== 1. 설정 =====
+  const EMBED_CONFIG = {
+    PARAM_EMBED: 'embed',
+    // 이미지를 보낼 수 있는 부모 화면 주소 (다른 사이트로는 보내지 않는다)
+    PARENT_ORIGIN: 'https://safe.skons.net',
+    MSG_READY: 'skons-risk-ready',
+    MSG_IMAGE: 'skons-risk-image',
+    JPEG_QUALITY: 0.7,
+    IMAGE_WAIT_MS: 10000,
+    TEXT_MORE: '다른 항목 보기',
+    TEXT_LESS: '간단히 보기',
+    TEXT_ATTACH: 'SKONS에 첨부',
+  };
+
+  const params = new URLSearchParams(location.search);
+  if (params.get(EMBED_CONFIG.PARAM_EMBED) !== '1') return;   // 단독 사용 시 여기서 끝
+
+  // ===== 2. 공통 함수 =====
+  // 'YYYY-MM-DDTHH:mm' 형식인지 확인 (datetime-local 값)
+  function isLocalDateTime(v) { return /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(v || ''); }
+
+  function keep(el) { if (el) el.classList.add('embed-keep'); }
+
+  function waitUntil(fn, timeout) {
+    return new Promise(resolve => {
+      const dl = Date.now() + timeout;
+      (function tick() {
+        if (fn()) return resolve(true);
+        if (Date.now() > dl) return resolve(false);
+        setTimeout(tick, 200);
+      })();
+    });
+  }
+
+  // ===== 3. 데이터 처리 =====
+  // SKONS 작업대상 화면의 값으로 국소명·작업시간을 채운다.
+  // 날씨 응답이 늦게 오면 앱이 종료시간을 다시 계산하므로, 첨부 직전에 한 번 더 부른다.
+  function applySkonsValues() {
+    const loc = params.get('location');
+    if (loc) document.getElementById('location').value = loc;
+
+    const start = params.get('start');
+    const end = params.get('end');
+    if (isLocalDateTime(start)) {
+      document.getElementById('date').value = start;
+      setEndDateFromStart();                       // 앱 규칙대로 기본 종료시간
+      if (isLocalDateTime(end)) {
+        document.getElementById('end_date').value = end;
+        onEndDateChange();                         // 앱 규칙(최대 작업시간) 적용 + 다시 그리기
+        return;
+      }
+    }
+    generateImage();
+  }
+
+  function buildJpegDataUrl() {
+    _doGenerateImage();                            // 0.3초 지연 없이 바로 최신 상태로 그림
+    const src = combinedCanvas.width > 0 ? combinedCanvas : canvas;
+    return src.toDataURL('image/jpeg', EMBED_CONFIG.JPEG_QUALITY);
+  }
+
+  function makeFileName() {
+    const n = new Date(), p = v => String(v).padStart(2, '0');
+    return `위험성평가_${n.getFullYear()}${p(n.getMonth() + 1)}${p(n.getDate())}_${p(n.getHours())}${p(n.getMinutes())}.jpg`;
+  }
+
+  // ===== 4. 화면 =====
+  function setupLayout() {
+    document.body.classList.add('embed-mode');
+    keep(document.getElementById('location').closest('label'));
+    keep(document.getElementById('inspector').closest('label'));
+    keep(document.getElementById('details_work_env'));
+    keep(document.getElementById('signModal'));
+
+    const bar = document.createElement('div');
+    bar.id = 'embed-bar';
+    bar.innerHTML = '<button id="embed-more" type="button"></button>'
+                  + '<button id="embed-attach" type="button"></button>';
+    document.body.appendChild(bar);
+    const more = document.getElementById('embed-more');
+    const attach = document.getElementById('embed-attach');
+    more.textContent = EMBED_CONFIG.TEXT_MORE;
+    attach.textContent = EMBED_CONFIG.TEXT_ATTACH;
+
+    more.addEventListener('click', () => {
+      const all = document.body.classList.toggle('embed-show-all');
+      more.textContent = all ? EMBED_CONFIG.TEXT_LESS : EMBED_CONFIG.TEXT_MORE;
+    });
+    attach.addEventListener('click', onAttachClick);
+  }
+
+  // ===== 5. 실행 =====
+  async function onAttachClick() {
+    const attach = document.getElementById('embed-attach');
+    if (!document.getElementById('inspector').value.trim()) {
+      alert('투입인원(작업자 이름)을 입력해 주세요.');
+      return;
+    }
+    if (imageLoadFailed.length) {
+      alert('양식 이미지를 불러오지 못했습니다: ' + imageLoadFailed.join(', '));
+      return;
+    }
+    attach.disabled = true;
+    try {
+      const ready = await waitUntil(allImagesReady, EMBED_CONFIG.IMAGE_WAIT_MS);
+      if (!ready) { alert('양식 이미지를 아직 불러오는 중입니다. 잠시 후 다시 눌러 주세요.'); return; }
+      applySkonsValues();
+      const dataUrl = buildJpegDataUrl();
+      parent.postMessage({ type: EMBED_CONFIG.MSG_IMAGE, dataUrl, fileName: makeFileName() },
+                         EMBED_CONFIG.PARENT_ORIGIN);
+    } catch (e) {
+      alert('평가표 이미지를 만들지 못했습니다.\n(' + e.message + ')');
+    } finally {
+      attach.disabled = false;
+    }
+  }
+
+  window.addEventListener('load', () => {
+    setupLayout();
+    applySkonsValues();
+    parent.postMessage({ type: EMBED_CONFIG.MSG_READY }, EMBED_CONFIG.PARENT_ORIGIN);
+  });
+})();
 </script>
 </body>
 </html>
