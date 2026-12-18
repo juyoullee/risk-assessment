@@ -1,6 +1,6 @@
 // 파일을 수정해서 GitHub에 올릴 때마다 이 번호를 1씩 올리면
 // 사용자 기기의 캐시가 확실하게 갱신된다.
-const VERSION = 'v1';
+const VERSION = 'v2';
 const CACHE = 'risk-assessment-' + VERSION;
 
 const ASSETS = [
